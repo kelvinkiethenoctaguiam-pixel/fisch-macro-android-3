@@ -136,7 +136,6 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-
         shutdown()
         val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val proj = mpm.getMediaProjection(code, data)
@@ -246,6 +245,7 @@ class MacroAccessibilityService : AccessibilityService() {
         @Volatile var instance: MacroAccessibilityService? = null
         private const val CHUNK_MS = 300L
     }
+
 
     var screenW = 0
     var screenH = 0
@@ -693,3 +693,141 @@ class CalibrateActivity : Activity() {
                     Cfg.areaT = minOf(first.second, y).toFloat() / f.h
                     Cfg.areaB = maxOf(first.second, y).toFloat() / f.h
                     Cfg.areaSet = true
+corner = null
+                    msg("Reel area set")
+                }
+            }
+        }
+        Cfg.save(this)
+    }
+
+    private fun msg(s: String) {
+        info.text = s
+    }
+}
+
+// ====================================================================== main screen
+
+class MainActivity : Activity() {
+
+    private val REQ_CAPTURE = 1001
+    private lateinit var status: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Cfg.load(this)
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 24)
+        }
+        fun label(t: String) = TextView(this).apply { text = t; setPadding(0, 16, 0, 4) }
+        fun button(t: String, onClick: () -> Unit) = Button(this).apply {
+            text = t
+            setOnClickListener { onClick() }
+        }
+
+        status = TextView(this).apply { textSize = 14f }
+        col.addView(status)
+
+        col.addView(label("1. Allow the app to tap for you"))
+        col.addView(button("Open Accessibility settings (enable Fisch Macro)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
+
+        col.addView(label("2. Start screen capture (screen recording)"))
+        col.addView(button("Start screen capture") {
+            val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+        })
+        col.addView(button("Stop screen capture") {
+            startService(Intent(this, CaptureService::class.java).setAction(CaptureService.ACTION_STOP))
+            refresh()
+        })
+
+        col.addView(label("3. Open Roblox/Fisch, press SNAP on the floating bar mid-reel, then:"))
+        col.addView(button("Calibrate colours from snapshot") {
+            startActivity(Intent(this, CalibrateActivity::class.java))
+        })
+
+        col.addView(label("Colour tolerance"))
+        val tolText = TextView(this)
+        val tolBar = SeekBar(this).apply {
+            max = 95
+            progress = Cfg.tol - 5
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    Cfg.tol = p + 5
+                    tolText.text = "Tolerance: ${Cfg.tol}"
+                    if (fromUser) Cfg.save(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        tolText.text = "Tolerance: ${Cfg.tol}"
+        col.addView(tolText)
+        col.addView(tolBar)
+
+        col.addView(label("Cast hold time"))
+        val castText = TextView(this)
+        val castBar = SeekBar(this).apply {
+            max = 18
+            progress = (Cfg.castHoldMs - 200) / 100
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    Cfg.castHoldMs = 200 + p * 100
+                    castText.text = "Cast hold: ${Cfg.castHoldMs} ms"
+                    if (fromUser) Cfg.save(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        castText.text = "Cast hold: ${Cfg.castHoldMs} ms"
+        col.addView(castText)
+        col.addView(castBar)
+
+        col.addView(label(
+            "Then switch to Roblox, equip your rod, and press START on the floating bar " +
+                    "(top-left of the screen). Press STOP to stop."
+        ))
+
+        setContentView(ScrollView(this).apply { addView(col) })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Cfg.load(this)
+        refresh()
+    }
+
+    private fun a11yEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.contains(packageName)
+    }
+
+    private fun refresh() {
+        status.text = "Accessibility: " + (if (a11yEnabled()) "ON" else "OFF") +
+                "\nScreen capture: " + (if (CaptureService.active) "ON" else "OFF") +
+                "\nCalibrated: " + (if (Cfg.ready()) "yes" else "no")
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CAPTURE && resultCode == Activity.RESULT_OK && data != null) {
+            val i = Intent(this, CaptureService::class.java)
+                .putExtra(CaptureService.EXTRA_CODE, resultCode)
+                .putExtra(CaptureService.EXTRA_DATA, data)
+            startForegroundService(i)
+            status.postDelayed({ refresh() }, 800)
+        }
+    }
+}
